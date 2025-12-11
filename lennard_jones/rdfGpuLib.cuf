@@ -1,0 +1,127 @@
+module rdf_cuda
+   use iso_c_binding
+   implicit none
+   save
+   real(c_float), device, dimension(:), allocatable :: side_dev
+   integer(c_int), device, dimension(:), allocatable :: gdr_dev
+   real(c_float), device, dimension(:, :), allocatable :: atomsXYZ_dev
+contains
+   attributes(global) subroutine rdf_gpu(nMol, nDim, sideMinDiv2Power2, deltar)
+      implicit none
+      integer(c_int), intent(in), value :: nMol
+      integer(c_int), intent(in), value :: nDim
+      real(c_float), intent(in), value :: sideMinDiv2Power2
+      real(c_float), intent(in), value :: deltar
+      integer(c_int) :: i, j, istat, ind
+      real(c_float) ::  rr2, rr, xi, yi, zi, xd, yd, zd
+
+      i = (blockidx%x - 1)*blockdim%x + threadidx%x
+      if (i <= nMol - 1) then
+         xi = atomsXYZ_dev(1, i)
+         yi = atomsXYZ_dev(2, i)
+         zi = atomsXYZ_dev(3, i)
+         do j = i + 1, Nmol
+            xd = atomsXYZ_dev(1, j) - xi
+            yd = atomsXYZ_dev(2, j) - yi
+            zd = atomsXYZ_dev(3, j) - zi
+            xd = xd - side_dev(1)*nint(xd/side_dev(1))
+            yd = yd - side_dev(2)*nint(yd/side_dev(2))
+            zd = zd - side_dev(3)*nint(zd/side_dev(3))
+            rr2 = xd*xd + yd*yd + zd*zd
+            if (rr2 < sideMinDiv2Power2) Then
+               rr = sqrt(rr2)
+               ind = nint(rr/deltar)
+               istat = atomicadd(gdr_dev(ind), 1)
+            end if
+         end do
+      end if
+   end subroutine rdf_gpu
+end module rdf_cuda
+
+subroutine rdf(time_fortran, gdr, atomsXYZ, side, iter, nIter, nMol, nDim, nBins, &
+               sideMinDiv2Power2, deltar) &
+   bind(C, name="rdf")
+   use iso_c_binding
+   use cudafor
+   use rdf_cuda
+   implicit none
+   integer(c_int), intent(in), value :: iter
+   integer(c_int), intent(in), value :: nIter
+   real(c_float), intent(inout) :: time_fortran
+   integer(c_int), intent(in), value :: nMol
+   integer(c_int), intent(in), value :: nDim
+   integer(c_int), intent(in), value :: nBins
+   real(c_float), dimension(nDim, nMol), intent(in) :: atomsXYZ
+   real(c_float), dimension(nBins), intent(inout) :: gdr
+   real(c_float), dimension(nDim), intent(in) :: side
+   real(c_float), intent(in), value :: sideMinDiv2Power2
+   real(c_float), intent(in), value :: deltar
+   integer(c_int), save, allocatable, dimension(:) :: gdrInt
+   integer(c_int) :: istat
+   integer(c_int), save :: n_blocks
+   integer(c_int), parameter :: n_threads = 128_c_int, &
+                                acc_steps_mem_reset = 1000_c_int
+   real(c_float) :: time_start, time_stop, time_gpu
+   type(cudaEvent) :: time_start_gpu, time_stop_gpu
+
+   call cpu_time(time_start)
+   time_fortran = 0.0_c_float
+   istat = cudaEventCreate(time_start_gpu)
+   istat = cudaEventCreate(time_stop_gpu)
+
+   select case (iter)
+   case (-1)
+      ! print *, '* Fortran: cleaning GPU'
+      call cpu_time(time_stop)
+      time_fortran = time_stop - time_start
+      istat = cudaEventRecord(time_start_gpu, 0)
+      deallocate (side_dev, gdr_dev, gdrInt, atomsXYZ_dev)
+      istat = cudaEventRecord(time_stop_gpu, 0)
+      istat = cudaEventSynchronize(time_stop_gpu)
+      istat = cudaEventElapsedTime(time_gpu, time_start_gpu, time_stop_gpu)
+      time_fortran = time_fortran + (time_gpu/1000.0_c_float)
+      ! print *, '* Fortran: GPU cleaned'
+   case (0)
+      ! print *, '* Fortran: initializing GPU'
+      n_blocks = nMol/n_threads
+      if (mod(n_blocks, n_threads) > 0) n_blocks = n_blocks + 1
+      call cpu_time(time_stop)
+      time_fortran = time_stop - time_start
+      istat = cudaEventRecord(time_start_gpu, 0)
+      allocate (side_dev(nDim))
+      allocate (gdr_dev(nBins), gdrInt(nBins))
+      allocate (atomsXYZ_dev(nDim, nMol))
+      side_dev = side
+      gdr_dev = 0_c_int
+      istat = cudaEventRecord(time_stop_gpu, 0)
+      istat = cudaEventSynchronize(time_stop_gpu)
+      istat = cudaEventElapsedTime(time_gpu, time_start_gpu, time_stop_gpu)
+      time_fortran = time_fortran + (time_gpu/1000.0_c_float)
+      ! print *, '* Fortran: GPU initialized'
+   case default
+      ! print *, '* Fortran: GPU running', iter
+      if (iter == 1) gdr = 0.0_c_float
+      call cpu_time(time_stop)
+      time_fortran = time_stop - time_start
+      istat = cudaEventRecord(time_start_gpu, 0)
+      atomsXYZ_dev = atomsXYZ
+      call rdf_gpu<<<n_blocks, n_threads>>>(nMol, nDim, sideMinDiv2Power2, deltar)
+      if (mod(iter, acc_steps_mem_reset) == 0 .or. iter == nIter) then
+         gdrInt = gdr_dev
+         gdr_dev = 0_c_int
+      end if
+      istat = cudaEventRecord(time_stop_gpu, 0)
+      istat = cudaEventSynchronize(time_stop_gpu)
+      istat = cudaEventElapsedTime(time_gpu, time_start_gpu, time_stop_gpu)
+      time_fortran = time_fortran + (time_gpu/1000.0_c_float)
+      call cpu_time(time_start)
+      if (iter == nIter) then
+         gdr = gdr + real(gdrInt)
+         gdr = gdr/nIter
+      else if (mod(iter, acc_steps_mem_reset) == 0) then
+         gdr = gdr + real(gdrInt)
+      end if
+      call cpu_time(time_stop)
+      time_fortran = time_fortran + (time_stop - time_start)
+   end select
+end subroutine rdf

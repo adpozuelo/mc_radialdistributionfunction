@@ -1,0 +1,70 @@
+# Project files
+.project
+.cproject
+mc.code-workspace
+
+# Compiled Object files
+*.slo
+*.lo
+*.o
+*.obj
+*.pyc
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+
+# Fortran module files
+*.mod
+
+# Compiled Static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# Executables
+*.exe
+*.out
+*.app
+
+# Image files
+*.png
+*.jpg
+*.jpeg
+
+# Temporal files
+.DS_Store
+*.dmp
+*.attr
+*~
+*.swp
+__init__.py
+__pycache__/
+
+# Result files
+*.dat
+*.rdf
+*.ref
+*.lammpstrj
+log.lammps
+
+# Other/external input files
+Input
+
+# Simulation directories
+sim/
+simulations/
+
+# Queue files
+*.err
+*.out
+
+# Other directories
+enrique/
+test/
